@@ -40,6 +40,7 @@ function statusColor(status) {
   if (flags.includes('Half Day')) return '#f9cb9c';
   if (flags.includes('Missed Punch')) return '#fce5cd';
   if (flags.includes('Late') || flags.includes('Left Early')) return '#fff2cc';
+  if (status === 'Work From Home') return '#d0f0f4';
   if (status === 'Leave' || status === 'Out') return '#cfe2f3';
   if (status === 'Holiday') return '#efefef';
   if (status === 'Present (Holiday)') return '#d9ead3';

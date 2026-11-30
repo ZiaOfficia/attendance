@@ -7,10 +7,10 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="styles.css?v=4">
+  <link rel="stylesheet" href="styles.css?v=5">
   <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
-  <script src="parser.js?v=4"></script>
+  <script src="parser.js?v=5"></script>
 </head>
 <body>
   <header class="topbar">
@@ -33,6 +33,7 @@
       <button data-tab="dashboard" class="on"><svg class="i" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>Dashboard</button>
       <button data-tab="attendance"><svg class="i" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>Attendance</button>
       <button data-tab="punches"><svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>Missed Punches</button>
+      <button data-tab="wfh"><svg class="i" viewBox="0 0 24 24"><path d="m3 11 9-8 9 8"/><path d="M5 9.5V20a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9.5"/><path d="M9 21v-7h6v7"/></svg>Work From Home</button>
       <button data-tab="payroll"><svg class="i" viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="13" rx="2"/><circle cx="12" cy="12.5" r="2.5"/><path d="M6 10v5M18 10v5"/></svg>Payroll</button>
       <button data-tab="settings"><svg class="i" viewBox="0 0 24 24"><path d="M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8Z"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/></svg>Holidays &amp; Rules</button>
       <button data-tab="sync"><svg class="i" viewBox="0 0 24 24"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9Z"/><path d="M14 3v6h6M8 13h8M8 17h8M12 9v12"/></svg>Google Sheet</button>
@@ -114,7 +115,7 @@
         <div><h1>Attendance</h1><p>Click a name for full details, or a date to mark it as a holiday.</p></div>
       </div>
       <div class="card">
-        <div class="card-head"><div><h2>Attendance calendar</h2><p>P on time · L late · E late exit · H half day · M missed punch · A absent · LV leave · O out</p></div></div>
+        <div class="card-head"><div><h2>Attendance calendar</h2><p>P on time · W work from home · L late · E late exit · H half day · M missed punch · A absent · LV leave · O out</p></div></div>
         <div class="legend" id="calLegend"></div>
         <div class="cal-wrap"><div class="cal" id="calendar"></div></div>
       </div>
@@ -127,6 +128,7 @@
           <select class="input" id="statusFilter" aria-label="Status">
             <option value="">All statuses</option>
             <option value="ok">On time</option>
+            <option value="Work From Home">Work from home</option>
             <option value="Late">Late</option>
             <option value="Left Early">Left early</option>
             <option value="Half Day">Half day</option>
@@ -181,6 +183,38 @@
       <div class="card">
         <div class="card-head"><div><h2>Punches added by hand</h2><p>Remove one to go back to the machine's record</p></div></div>
         <div class="hol-list" id="fixList" style="margin-top:0"></div>
+      </div>
+    </section>
+
+    <!-- Work from home -->
+    <section id="tab-wfh" class="hidden">
+      <div class="page-head">
+        <div><h1>Work From Home</h1><p>A work from home day counts as a full present day: full pay, no late, half day or absence, and no overtime. Remembered in this browser.</p></div>
+      </div>
+      <div class="card">
+        <div class="card-head"><div><h2>Mark work from home</h2><p>Tick one, several or all employees, then choose the dates</p></div></div>
+        <form id="wfhForm">
+          <div class="toolbar">
+            <button type="button" class="btn ghost sm" id="wfhAll">Select all</button>
+            <button type="button" class="btn ghost sm" id="wfhNone">Clear</button>
+            <span class="note" style="margin:0" id="wfhPicked"></span>
+          </div>
+          <div class="wfh-emps" id="wfhEmps" role="group" aria-label="Employees"></div>
+          <div class="rules">
+            <label class="field"><span>From</span><input class="input" id="wfhFrom" type="date"></label>
+            <label class="field"><span>To (same date for one day)</span><input class="input" id="wfhTo" type="date"></label>
+            <label class="field"><span>Reason (optional)</span><input class="input" id="wfhReason" maxlength="80" placeholder="Heavy rain"></label>
+          </div>
+          <div class="fix-opts">
+            <label class="check"><input type="checkbox" id="wfhOverride">Also mark days with office punches or leave (their lates, half days and overtime that day will not count)</label>
+          </div>
+          <div id="wfhPreview" class="fix-preview" aria-live="polite"></div>
+          <button class="btn" id="wfhSave" type="submit">Mark as work from home</button>
+        </form>
+      </div>
+      <div class="card">
+        <div class="card-head"><div><h2>Work from home days</h2><p id="wfhCount"></p></div></div>
+        <div class="hol-list" id="wfhList" style="margin-top:0"></div>
       </div>
     </section>
 
@@ -292,6 +326,6 @@
   <div class="tip" id="tip" hidden></div>
   <div class="toast" id="toast" role="status"></div>
 
-  <script src="app.js?v=4"></script>
+  <script src="app.js?v=5"></script>
 </body>
 </html>

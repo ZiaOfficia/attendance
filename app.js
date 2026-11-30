@@ -22,6 +22,7 @@
     holidays: saved.holidays || {},
     noExtra: saved.noExtra || {}, // 'YYYY-MM-DD' -> {name, after}: party / event days, extra work not counted
     punchFixes: Array.isArray(saved.punchFixes) ? saved.punchFixes : [], // Missed punches entered by hand, see parser.js
+    wfh: Array.isArray(saved.wfh) ? saved.wfh : [], // Work from home days, see parser.js
     settings: Object.assign({}, DEFAULT_SETTINGS, saved.settings),
     url: saved.url || '',
     theme: saved.theme || '',
@@ -36,6 +37,7 @@
   // ---------- Status groups (stack order validated for colour separation) ----------
   const GROUPS = [
     { key: 'ok', label: 'On time', cls: 'c-ok', color: '--st-ok', pill: 't-good' },
+    { key: 'wfh', label: 'Work from home', cls: 'c-wfh', color: '--st-wfh', pill: 't-wfh' },
     { key: 'late', label: 'Late / late exit', cls: 'c-late', color: '--st-late', pill: 't-warn' },
     { key: 'leave', label: 'Leave / out', cls: 'c-leave', color: '--st-leave', pill: 't-info' },
     { key: 'half', label: 'Half day', cls: 'c-half', color: '--st-half', pill: 't-half' },
@@ -50,11 +52,12 @@
     if (has(status, 'Missed Punch')) return G.miss;
     if (has(status, 'Late') || has(status, 'Left Early')) return G.late;
     if (status === 'Present' || status === 'Present (Holiday)') return G.ok;
+    if (status === 'Work From Home') return G.wfh;
     if (status === 'Leave' || status === 'Out') return G.leave;
     return null; // Holiday
   }
   const LETTER = { 'Late': 'L', 'Half Day': 'H', 'Left Early': 'E', 'Missed Punch': 'M' };
-  const SHORT = { 'Present': 'P', 'Present (Holiday)': 'P', 'Absent': 'A', 'Holiday': '', 'Leave': 'LV', 'Out': 'O' };
+  const SHORT = { 'Present': 'P', 'Present (Holiday)': 'P', 'Work From Home': 'W', 'Absent': 'A', 'Holiday': '', 'Leave': 'LV', 'Out': 'O' };
   const shortOf = (s) => (s in SHORT ? SHORT[s] : s.split(', ').map((f) => LETTER[f] || '').join(''));
   const legendHtml = (items) => items.map((g) => '<span><i class="' + g.cls + '"></i>' + esc(g.label) + '</span>').join('');
   function pill(status) {
@@ -117,10 +120,11 @@
     toast('Loaded ' + file.name);
   }
 
-  function parseWith(punchFixes) {
+  function parseWith(punchFixes, wfh = prefs.wfh) {
     const s = prefs.settings;
     return AttendanceParser.parse(XLSX, state.wb, {
       punchFixes,
+      wfh,
       holidays: prefs.holidays,
       noExtraDays: prefs.noExtra,
       ignoreScheduleOff: s.ignoreOff === true,
@@ -172,7 +176,7 @@
       const deductions = absentDed + halfDed + lateFine;
       return {
         id: e.id, name: e.name, dept: e.dept, salary, hasSalary: salary > 0, dayRate,
-        workingDays: e.scheduledDays, presentDays: e.presentDays,
+        workingDays: e.scheduledDays, presentDays: e.presentDays, wfhDays: e.wfhDays,
         absentDays: e.absentDays, offDays, paidLeave, unpaidDays, absentDed, halfDays: e.halfDays, halfDed,
         lateTimes: e.lateTimes, lateRelief: e.lateRelief, chargedLates: e.chargedLates, lateFine,
         leaveDays: e.leaveDays, otMin: e.extraMin, otPay, deductions,
@@ -187,7 +191,7 @@
   function showTab(tab) {
     state.tab = tab;
     document.querySelectorAll('[data-tab]').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
-    ['dashboard', 'attendance', 'punches', 'payroll', 'settings', 'sync'].forEach((t) => $('tab-' + t).classList.toggle('hidden', t !== tab));
+    ['dashboard', 'attendance', 'punches', 'wfh', 'payroll', 'settings', 'sync'].forEach((t) => $('tab-' + t).classList.toggle('hidden', t !== tab));
     if (tab === 'dashboard') renderCharts();
     window.scrollTo({ top: 0 });
   }
@@ -203,6 +207,7 @@
     renderEmpFilter();
     renderDailyTable();
     renderPunches();
+    renderWfh();
     renderPayroll();
     renderSettings();
     if (state.tab === 'dashboard') renderCharts();
@@ -240,7 +245,8 @@
     const withSalary = state.pay.filter((p) => p.hasSalary);
     const net = withSalary.reduce((t, p) => t + p.net, 0);
     $('kpis').innerHTML = [
-      kpi('Attendance rate', rate + '<small>%</small>', 'check', 't-good', int(tot('presentDays')) + ' of ' + int(sched) + ' working days'),
+      kpi('Attendance rate', rate + '<small>%</small>', 'check', 't-good', int(tot('presentDays')) + ' of ' + int(sched) + ' working days' +
+        (tot('wfhDays') ? ' · ' + tot('wfhDays') + ' from home' : '')),
       kpi('Lates', tot('lateTimes'), 'clock', 't-warn', tot('chargedLates') + ' charged · ' + tot('lateRelief') + ' excused'),
       kpi('Half days', tot('halfDays'), 'half', 't-half', 'Late arrival or early exit'),
       kpi('Absent days', tot('absentDays'), 'x', 't-bad', tot('missedPunches') + ' missed punches to check'),
@@ -587,7 +593,8 @@
 
     $('dashOne').innerHTML =
       '<div class="grid kpis">' +
-        kpi('Attendance', rate + '<small>%</small>', 'check', 't-good', s.presentDays + ' of ' + s.scheduledDays + ' working days') +
+        kpi('Attendance', rate + '<small>%</small>', 'check', 't-good', s.presentDays + ' of ' + s.scheduledDays + ' working days' +
+          (s.wfhDays ? ' · ' + s.wfhDays + ' from home' : '')) +
         kpi('Lates', s.lateTimes, 'clock', 't-warn', s.chargedLates + ' charged · ' + rs(s.lateFine)) +
         kpi('Half days', s.halfDays, 'half', 't-half', p.halfDed ? '−' + rs(p.halfDed) : '') +
         kpi('Absent / leave', s.absentDays + s.leaveDays, 'x', 't-bad', s.absentDays + ' absent · ' + s.leaveDays + ' leave') +
@@ -708,7 +715,7 @@
           d.extraNote && d.extraRawMin > d.extraMin && esc(d.extraNote) + ': ' + (d.extraRawMin - d.extraMin) + ' min not counted'].filter(Boolean).join('<br>');
         const tip = '<b>' + esc(s.name) + '</b><br>' + d.day + ', ' + fmtDate(date) + '<br>' +
           (g ? '<i class="' + g.cls + '"></i>' : '') + esc(d.holiday ? d.status + ' (' + d.holiday + ')' : d.status) +
-          (times ? '<br>' + times : '') + (d.manual.length ? '<br>Punch ' + d.manual.map((m) => m.side).join(' + ') + ' added by hand' : '') + (mins ? '<br>' + mins : '');
+          (times ? '<br>' + times : '') + (d.wfhReason ? '<br>' + esc(d.wfhReason) : '') + (d.manual.length ? '<br>Punch ' + d.manual.map((m) => m.side).join(' + ') + ' added by hand' : '') + (mins ? '<br>' + mins : '');
         html += '<span class="c ' + (g ? g.cls : 'c-off') + '" data-tip="' + esc(tip) + '">' + shortOf(d.status) + '</span>';
       });
     });
@@ -965,6 +972,117 @@
     toast('Removed');
   });
 
+  // ---------- Work from home ----------
+  const wfhPicked = new Set(); // Employee IDs ticked in the form
+  const withWfh = (list) => prefs.wfh.filter((w) => !list.some((n) => n.id === w.id)).concat(list);
+
+  function renderWfh() {
+    const { period, summary, daily } = state.data;
+    [...wfhPicked].forEach((id) => { if (!summary.some((s) => s.id === id)) wfhPicked.delete(id); });
+    $('wfhEmps').innerHTML = summary.map((s) => '<label class="check"><input type="checkbox" data-wfh-emp="' + esc(s.id) + '"' +
+      (wfhPicked.has(s.id) ? ' checked' : '') + '>' + esc(s.name) + '</label>').join('');
+    ['wfhFrom', 'wfhTo'].forEach((id) => {
+      const el = $(id);
+      el.min = period.from;
+      el.max = period.to;
+      if (!el.value || el.value < period.from || el.value > period.to) el.value = period.from;
+    });
+    updateWfhForm();
+
+    // Saved days, grouped by employee
+    const list = prefs.wfh.filter((w) => w.date >= period.from && w.date <= period.to).sort((a, b) => a.date.localeCompare(b.date));
+    const ids = [...new Set(list.map((w) => w.emp))];
+    const nameOf = (id) => { const s = summary.find((x) => x.id === id); return s ? s.name : 'ID ' + id; };
+    $('wfhCount').textContent = list.length ? plural(list.length, 'day') + ' for ' + plural(ids.length, 'employee') + '. Click a day to remove it.' : 'Saved days show up here';
+    $('wfhList').innerHTML = !list.length ? '<p class="note" style="margin:0">No work from home days in this period.</p>' :
+      ids.sort((a, b) => nameOf(a).localeCompare(nameOf(b))).map((id) => {
+        const mine = list.filter((w) => w.emp === id);
+        return '<div class="hol-row wfh-row"><span class="date">' + esc(nameOf(id)) + '<small class="sub">' + plural(mine.length, 'day') + '</small></span><div class="wfh-days">' +
+          mine.map((w) => {
+            const d = daily.find((x) => x.id === id && x.date === w.date);
+            const used = d && d.status === 'Work From Home';
+            return '<button class="pill ' + (used ? 't-wfh' : 't-off') + '" data-wfh-remove="' + esc(w.id) + '" title="Click to remove" aria-label="Remove work from home for ' + esc(nameOf(id)) + ' on ' + fmtDate(w.date) + '">' +
+              fmtDate(w.date, false) + (w.reason ? ' · ' + esc(w.reason) : '') + (used ? '' : ' · not used' + (d ? ' (' + esc(d.status) + ')' : '')) + ' ×</button>';
+          }).join('') + '</div></div>';
+      }).join('');
+  }
+
+  // Works out which of the chosen days would become work from home, without saving them
+  function checkWfh() {
+    const { from, to } = state.data.period;
+    const start = $('wfhFrom').value;
+    const end = $('wfhTo').value;
+    if (!start || !end || start < from || end > to) return { error: 'Choose dates between ' + fmtDate(from) + ' and ' + fmtDate(to) + '.' };
+    if (start > end) return { error: 'The To date must be the same as or after the From date.' };
+    if (!wfhPicked.size) return { hint: 'Tick at least one employee.' };
+    const reason = $('wfhReason').value.trim();
+    const override = $('wfhOverride').checked;
+    const chosen = state.data.daily.filter((d) => wfhPicked.has(d.id) && d.date >= start && d.date <= end);
+    const list = chosen.map((d) => ({ id: d.date + '|' + d.id, date: d.date, emp: d.id, reason, override }));
+    const after = {};
+    parseWith(prefs.punchFixes, withWfh(list)).daily.forEach((d) => (after[d.date + '|' + d.id] = d.status));
+    const works = (key) => after[key] === 'Work From Home';
+    return {
+      list: list.filter((w) => works(w.id)),
+      marked: chosen.filter((d) => works(d.date + '|' + d.id)),
+      skipped: chosen.filter((d) => !works(d.date + '|' + d.id)),
+    };
+  }
+
+  function updateWfhForm() {
+    const total = state.data.summary.length;
+    $('wfhPicked').textContent = wfhPicked.size + ' of ' + total + ' selected';
+    const r = checkWfh();
+    const n = r.list ? r.list.length : 0;
+    $('wfhSave').disabled = !n;
+    $('wfhSave').textContent = n ? 'Mark ' + plural(n, 'day') + ' as work from home' : 'Mark as work from home';
+    if (r.error || r.hint) {
+      $('wfhPreview').innerHTML = r.error ? '<span class="err">' + esc(r.error) + '</span>' : esc(r.hint);
+      return;
+    }
+    const byName = (days) => {
+      const names = {};
+      days.forEach((d) => (names[d.name] = names[d.name] || []).push(fmtDate(d.date, false) + ' (' + d.status + ')'));
+      return '<ul>' + Object.keys(names).map((k) => '<li><b>' + esc(k) + '</b>: ' + esc(names[k].join(', ')) + '</li>').join('') + '</ul>';
+    };
+    $('wfhPreview').innerHTML =
+      (n ? '<b>Will be marked as work from home</b> (status now in brackets):' + byName(r.marked) : '<b>None of these days can be marked.</b>') +
+      (r.skipped.length ? '<details' + (n ? '' : ' open') + '><summary>' + plural(r.skipped.length, 'day') + ' will not change: holidays and days off' +
+        ($('wfhOverride').checked ? '' : ', or days with punches or leave') + '</summary>' + byName(r.skipped) + '</details>' : '');
+  }
+
+  $('wfhForm').addEventListener('change', (e) => {
+    const id = e.target.dataset.wfhEmp;
+    if (id !== undefined) wfhPicked[e.target.checked ? 'add' : 'delete'](id);
+    // Picking a From date after the To date moves To along, so one day takes one click
+    if (e.target.id === 'wfhFrom' && $('wfhTo').value < e.target.value) $('wfhTo').value = e.target.value;
+    updateWfhForm();
+  });
+  ['wfhAll', 'wfhNone'].forEach((btn) => $(btn).addEventListener('click', () => {
+    wfhPicked.clear();
+    if (btn === 'wfhAll') state.data.summary.forEach((s) => wfhPicked.add(s.id));
+    document.querySelectorAll('[data-wfh-emp]').forEach((c) => { c.checked = wfhPicked.has(c.dataset.wfhEmp); });
+    updateWfhForm();
+  }));
+  $('wfhForm').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const r = checkWfh();
+    if (!r.list || !r.list.length) { toast(r.error || r.hint || 'None of these days can be marked'); return; }
+    prefs.wfh = withWfh(r.list);
+    wfhPicked.clear(); // So the next save does not include the same people by mistake
+    $('wfhOverride').checked = false;
+    $('wfhReason').value = '';
+    persist(); reparse();
+    toast(plural(r.list.length, 'day') + ' marked as work from home');
+  });
+  $('wfhList').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-wfh-remove]');
+    if (!b) return;
+    prefs.wfh = prefs.wfh.filter((w) => w.id !== b.dataset.wfhRemove);
+    persist(); reparse();
+    toast('Work from home day removed');
+  });
+
   // ---------- Payroll table ----------
   // Amount on top, what it is for underneath (one cell per deduction keeps Net pay on screen)
   function amt(n, sign, note) {
@@ -976,7 +1094,8 @@
   function payCells(p) {
     return [
       '<td class="r dim">' + (p.hasSalary ? int(p.dayRate) : '—') + '</td>',
-      '<td class="r">' + p.presentDays + ' / ' + p.workingDays + '</td>',
+      '<td class="r">' + p.presentDays + ' / ' + p.workingDays +
+        (p.wfhDays ? '<small class="sub">' + p.wfhDays + ' from home</small>' : '') + '</td>',
       '<td class="r">' + (p.offDays ? plural(p.offDays, 'day') : '<span class="dim">—</span>') +
         (p.offDays ? '<small class="sub">' + p.paidLeave + ' paid · ' + p.unpaidDays + ' unpaid</small>' : '') + '</td>',
       amt(p.absentDed, '−', p.unpaidDays ? plural(p.unpaidDays, 'day') : ''),
@@ -1059,7 +1178,7 @@
     const wb = XLSX.utils.book_new();
     const payroll = state.pay.map((x) => ({
       'ID': x.id, 'Name': x.name, 'Department': x.dept, 'Monthly Salary': x.salary, 'Per Day': Math.round(x.dayRate),
-      'Working Days': x.workingDays, 'Present Days': x.presentDays, 'Absent Days': x.absentDays, 'Leave Days': x.leaveDays,
+      'Working Days': x.workingDays, 'Present Days': x.presentDays, 'Work From Home Days': x.wfhDays, 'Absent Days': x.absentDays, 'Leave Days': x.leaveDays,
       'Paid Leaves Used': x.paidLeave, 'Unpaid Days': x.unpaidDays, 'Unpaid Days Deduction': x.absentDed,
       'Half Days': x.halfDays, 'Half Day Deduction': x.halfDed, 'Lates': x.lateTimes, 'Lates Excused': x.lateRelief,
       'Lates Charged': x.chargedLates, 'Late Fine': x.lateFine,
@@ -1070,6 +1189,7 @@
       'ID': d.id, 'Name': d.name, 'Date': d.date, 'Day': d.day, 'In': d.inTime, 'Out': d.outTime, 'All Punches': d.punches,
       'Status': d.status, 'Holiday': d.holiday, 'Late (Min)': d.lateMin, 'Before End (Min)': d.earlyMin, 'Overtime (Min)': d.extraMin,
       'Event (Extra Not Counted)': d.extraNote,
+      'Work From Home Reason': d.wfhReason,
       'Added By Hand': d.manual.map((m) => 'Punch ' + m.side + (m.reason ? ' (' + m.reason + ')' : '')).join(', '),
     }))), 'Daily Attendance');
     const ev = Object.keys(prefs.noExtra).sort().map((d) => ({ 'Date': d, 'Event': prefs.noExtra[d].name, 'Count Extra After': prefs.noExtra[d].after || 'Not counted' }));
@@ -1205,7 +1325,7 @@
       '<button class="btn ghost icon" id="closeDrawer" aria-label="Close">' + icon('close') + '</button></div>' +
       '<div class="drawer-body">' +
       '<div class="grid kpis">' +
-        kpi('Present', s.presentDays + '<small>/' + s.scheduledDays + '</small>', 'check', 't-good') +
+        kpi('Present', s.presentDays + '<small>/' + s.scheduledDays + '</small>', 'check', 't-good', s.wfhDays ? s.wfhDays + ' from home' : '') +
         kpi('Lates', s.lateTimes, 'clock', 't-warn', s.chargedLates + ' charged') +
         kpi('Half days', s.halfDays, 'half', 't-half') +
         kpi('Absent', s.absentDays, 'x', 't-bad') +
@@ -1269,6 +1389,7 @@
       { label: 'Half day', tone: 't-half', pick: (d) => has(d, 'Half Day'), note: (d) => [d.inTime && 'in ' + d.inTime, d.outTime && 'out ' + d.outTime].filter(Boolean).join(' · ') },
       { label: 'Extra work', tone: 't-info', pick: (d) => d.extraMin > 0, note: (d) => 'out ' + d.outTime + ' · ' + (d.extraMin >= 60 ? hours(d.extraMin) + ' h' : d.extraMin + ' min') + (d.extraNote ? ' (after ' + d.extraNote + ')' : '') },
       { label: 'Not counted (event)', tone: 't-off', pick: (d) => d.extraNote && d.extraRawMin > d.extraMin, note: (d) => d.extraNote + ' · out ' + d.outTime + ' · ' + (d.extraRawMin - d.extraMin) + ' min not counted' },
+      { label: 'Work from home', tone: 't-wfh', pick: (d) => d.status === 'Work From Home', note: (d) => d.wfhReason },
       { label: 'Absent', tone: 't-bad', pick: (d) => d.status === 'Absent', note: () => '' },
       { label: 'Missed punch', tone: 't-miss', pick: (d) => has(d, 'Missed Punch'), note: (d) => 'only ' + (d.inTime || d.outTime) },
     ];

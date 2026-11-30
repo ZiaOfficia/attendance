@@ -24,6 +24,10 @@
     // emp = employee ID or '*' for everyone; side = 'in' or 'out'; time = 'HH:MM'.
     // For everyone: replace also overwrites machine punches, absent also covers people with no punch that day.
     punchFixes: [],
+    // Work from home days: {id, date, emp, reason, override}. Counted as a full present day.
+    // Used only on days that would be absent, unless override is on (then punches and leave are ignored).
+    // Holidays and days off never change.
+    wfh: [],
   };
 
   const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -127,6 +131,9 @@
     const fixesByDate = {};
     opt.punchFixes.forEach((f) => (fixesByDate[f.date] = fixesByDate[f.date] || []).push(f));
 
+    const wfhByKey = {};
+    opt.wfh.forEach((w) => (wfhByKey[w.emp + '|' + w.date] = w));
+
     const daily = [];
     employees.forEach((emp) => {
       period.days.forEach((day) => {
@@ -149,6 +156,8 @@
         // No shift code = off in the machine's schedule, unless those offs are ignored
         const scheduleOff = !opt.ignoreScheduleOff && (code === '' || code === undefined);
 
+        const wfh = wfhByKey[emp.id + '|' + day.iso];
+
         // Missed punches entered by hand. A fix for one person always wins over a fix for everyone.
         const fixes = fixesByDate[day.iso] || [];
         const own = fixes.filter((f) => f.emp === emp.id);
@@ -159,7 +168,7 @@
           if (!fix) {
             fix = fixes.find((f) => f.emp === '*' && f.side === side);
             if (!fix) return;
-            if (!times.length && !own.length && (!fix.absent || dayOff)) return; // Did not come that day
+            if (!times.length && !own.length && (!fix.absent || dayOff || wfh)) return; // Did not come that day
             if ((side === 'in' ? inTime : outTime) && !fix.replace) return; // Already punched
             const other = side === 'in' ? outTime : inTime;
             // Skip people it cannot be true for, e.g. out at 13:00 for someone who came at 13:30
@@ -175,6 +184,7 @@
 
         let status;
         if (holiday || scheduleOff) status = came ? 'Present (Holiday)' : 'Holiday';
+        else if (wfh && (wfh.override || (!came && code !== '25' && code !== '26'))) status = 'Work From Home';
         else if (code === '25') status = 'Leave';
         else if (code === '26') status = 'Out';
         else if (!came) status = 'Absent';
@@ -200,10 +210,11 @@
         }
 
         // Extra work: time past the shift end, or only past the cutoff on a party / event day
-        const extraRawMin = outMin !== null ? Math.max(0, outMin - shiftEnd) : 0;
+        const isWfh = status === 'Work From Home'; // No extra work on these days
+        const extraRawMin = outMin !== null && !isWfh ? Math.max(0, outMin - shiftEnd) : 0;
         const event = opt.noExtraDays[day.iso];
         let extraMin = extraRawMin;
-        if (event) {
+        if (event && !isWfh) {
           const after = /^\d{1,2}:\d{2}$/.test(event.after || '') ? Math.max(shiftEnd, minutes(event.after)) : Infinity;
           extraMin = outMin !== null && outMin > after ? outMin - after : 0;
         }
@@ -218,6 +229,7 @@
           outTime,
           punches: times.join(' '), // Machine punches only
           manual,
+          wfhReason: isWfh ? wfh.reason || '' : '',
           lateMin,
           earlyMin,
           lateCount,
@@ -276,6 +288,7 @@
         scheduledDays: countOf((st) => st !== 'Holiday' && st !== 'Present (Holiday)'),
         presentDays: countOf((st) => !['Absent', 'Holiday', 'Leave', 'Out', 'Present (Holiday)'].includes(st)),
         holidayWorkDays: countOf((st) => st === 'Present (Holiday)'),
+        wfhDays: countOf((st) => st === 'Work From Home'), // Already included in presentDays
         outDays: countOf((st) => st === 'Out'),
         absentDays: countOf((st) => st === 'Absent'),
         leaveDays: countOf((st) => st === 'Leave'),
