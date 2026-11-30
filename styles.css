@@ -273,6 +273,19 @@ tfoot td { position: sticky; bottom: 0; background: var(--surface-2); font-weigh
 .hol-row .date { font-weight: 600; min-width: 110px; font-variant-numeric: tabular-nums; }
 .hol-row .input { flex: 1; height: 34px; }
 .rules { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 14px; }
+.seg { display: inline-flex; gap: 3px; padding: 3px; margin-bottom: 14px; border-radius: 10px; background: var(--surface-3); }
+.seg button { border: 0; background: none; border-radius: 8px; padding: 7px 14px; font-weight: 600; font-size: 13.5px; color: var(--muted); cursor: pointer; }
+.seg button.on { background: var(--surface); color: var(--text); box-shadow: var(--shadow); }
+.fix-opts { display: flex; flex-direction: column; gap: 10px; margin-top: 14px; }
+.fix-preview { margin: 14px 0; font-size: 13.5px; color: var(--text-2); }
+.fix-preview ul { margin: 6px 0 0; padding-left: 18px; max-height: 220px; overflow: auto; }
+.fix-preview .err { color: var(--bad-text); font-weight: 600; }
+.fix-row { flex-wrap: wrap; }
+.fix-row .what { flex: 1 1 220px; }
+.fix-row .what small { display: block; color: var(--muted); }
+.fix-row .input { flex: 1 1 140px; }
+.input.miss-time { width: 130px; height: 34px; }
+.miss-act { display: flex; gap: 6px; }
 .check { display: flex; align-items: center; gap: 9px; font-size: 14px; cursor: pointer; }
 .check input { width: 17px; height: 17px; accent-color: var(--accent); }
 .timing { width: 100%; font-size: 13.5px; }

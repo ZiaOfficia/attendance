@@ -21,6 +21,7 @@
     salaries: saved.salaries || {},
     holidays: saved.holidays || {},
     noExtra: saved.noExtra || {}, // 'YYYY-MM-DD' -> {name, after}: party / event days, extra work not counted
+    punchFixes: Array.isArray(saved.punchFixes) ? saved.punchFixes : [], // Missed punches entered by hand, see parser.js
     settings: Object.assign({}, DEFAULT_SETTINGS, saved.settings),
     url: saved.url || '',
     theme: saved.theme || '',
@@ -116,9 +117,10 @@
     toast('Loaded ' + file.name);
   }
 
-  function reparse() {
+  function parseWith(punchFixes) {
     const s = prefs.settings;
-    state.data = AttendanceParser.parse(XLSX, state.wb, {
+    return AttendanceParser.parse(XLSX, state.wb, {
+      punchFixes,
       holidays: prefs.holidays,
       noExtraDays: prefs.noExtra,
       ignoreScheduleOff: s.ignoreOff === true,
@@ -126,6 +128,10 @@
       lateFine: Math.max(0, Number(s.fine) || 0),
       freeLatesPerMonth: Math.max(0, Math.floor(Number(s.free) || 0)),
     });
+  }
+
+  function reparse() {
+    state.data = parseWith(prefs.punchFixes);
     computePay();
     renderAll();
   }
@@ -181,7 +187,7 @@
   function showTab(tab) {
     state.tab = tab;
     document.querySelectorAll('[data-tab]').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
-    ['dashboard', 'attendance', 'payroll', 'settings', 'sync'].forEach((t) => $('tab-' + t).classList.toggle('hidden', t !== tab));
+    ['dashboard', 'attendance', 'punches', 'payroll', 'settings', 'sync'].forEach((t) => $('tab-' + t).classList.toggle('hidden', t !== tab));
     if (tab === 'dashboard') renderCharts();
     window.scrollTo({ top: 0 });
   }
@@ -196,6 +202,7 @@
     renderCalendar();
     renderEmpFilter();
     renderDailyTable();
+    renderPunches();
     renderPayroll();
     renderSettings();
     if (state.tab === 'dashboard') renderCharts();
@@ -701,7 +708,7 @@
           d.extraNote && d.extraRawMin > d.extraMin && esc(d.extraNote) + ': ' + (d.extraRawMin - d.extraMin) + ' min not counted'].filter(Boolean).join('<br>');
         const tip = '<b>' + esc(s.name) + '</b><br>' + d.day + ', ' + fmtDate(date) + '<br>' +
           (g ? '<i class="' + g.cls + '"></i>' : '') + esc(d.holiday ? d.status + ' (' + d.holiday + ')' : d.status) +
-          (times ? '<br>' + times : '') + (mins ? '<br>' + mins : '');
+          (times ? '<br>' + times : '') + (d.manual.length ? '<br>Punch ' + d.manual.map((m) => m.side).join(' + ') + ' added by hand' : '') + (mins ? '<br>' + mins : '');
         html += '<span class="c ' + (g ? g.cls : 'c-off') + '" data-tip="' + esc(tip) + '">' + shortOf(d.status) + '</span>';
       });
     });
@@ -747,6 +754,13 @@
   }
   ['q', 'empFilter', 'statusFilter'].forEach((id) => $(id).addEventListener('input', renderDailyTable));
 
+  // Marks days where a punch was added by hand
+  function manualTag(d) {
+    if (!d.manual.length) return '';
+    const why = [...new Set(d.manual.map((m) => m.reason).filter(Boolean))].join(', ');
+    return ' <span class="pill t-info" title="' + esc('Added by hand' + (why ? ': ' + why : '')) + '">Manual ' + d.manual.map((m) => m.side).join(' + ') + '</span>';
+  }
+
   function renderDailyTable() {
     const q = $('q').value.trim().toLowerCase();
     const emp = $('empFilter').value;
@@ -767,13 +781,189 @@
       (rows.length ? rows.map((d) => '<tr><td><button class="link" data-emp="' + esc(d.id) + '">' + esc(d.name) + '</button></td>' +
         '<td>' + d.day.slice(0, 1) + d.day.slice(1).toLowerCase() + ', ' + fmtDate(d.date, false) + '</td>' +
         '<td class="num">' + (d.inTime || dash) + '</td><td class="num">' + (d.outTime || dash) + '</td>' +
-        '<td>' + pill(d.status) + (d.holiday ? ' <span class="pill t-off">' + esc(d.holiday) + '</span>' : '') + '</td>' +
+        '<td>' + pill(d.status) + (d.holiday ? ' <span class="pill t-off">' + esc(d.holiday) + '</span>' : '') + manualTag(d) + '</td>' +
         '<td class="r">' + (d.lateMin || dash) + '</td><td class="r">' + (d.earlyMin || dash) + '</td>' +
         '<td class="r">' + (d.extraMin || dash) +
           (d.extraNote && d.extraRawMin > d.extraMin ? '<small class="sub">' + esc(d.extraNote) + ', ' + (d.extraRawMin - d.extraMin) + ' min not counted</small>' : '') + '</td></tr>').join('')
         : '<tr><td colspan="8" class="empty">No records match these filters.</td></tr>') + '</tbody>';
   }
   $('dailyTable').addEventListener('click', (e) => { const b = e.target.closest('[data-emp]'); if (b) openDetail(b.dataset.emp); });
+
+  // ---------- Missed punches ----------
+  let fixScope = 'one';
+  const missDrafts = {}; // Times typed in the list but not saved yet
+  const shiftTime = (date, side) => (side === 'in' ? '10:45' : new Date(date + 'T00:00:00').getDay() === 6 ? '16:30' : '18:30');
+  const newFix = (f) => Object.assign({ id: [f.date, f.emp, f.side].join('|'), reason: '', replace: false, absent: false }, f);
+  // Saved fixes plus these; a new fix replaces an older one for the same person, date and side
+  const withFixes = (list) => prefs.punchFixes.filter((f) => !list.some((n) => n.id === f.id)).concat(list);
+
+  function renderPunches() {
+    const { period, summary, daily } = state.data;
+    const emp = $('fixEmp').value;
+    $('fixEmp').innerHTML = summary.map((s) => '<option value="' + esc(s.id) + '">' + esc(s.name) + '</option>').join('');
+    if (summary.some((s) => s.id === emp)) $('fixEmp').value = emp;
+    $('fixDate').min = period.from;
+    $('fixDate').max = period.to;
+    const cur = $('fixDate').value;
+    if (!cur || cur < period.from || cur > period.to) {
+      $('fixDate').value = period.from;
+      fillFixTimes();
+    }
+    updateFixForm();
+
+    // One by one: everyone the machine has only one punch for
+    const miss = daily.filter((d) => has(d.status, 'Missed Punch'))
+      .sort((a, b) => a.date.localeCompare(b.date) || a.name.localeCompare(b.name));
+    $('missCount').textContent = miss.length
+      ? miss.length + ' found. Check the time and save one by one, or use All to fix everyone on that date.'
+      : 'Days with only one punch show up here';
+    $('missList').innerHTML = !miss.length ? '<p class="note" style="margin:0">No missed punches left in this report.</p>' :
+      '<div class="table-wrap"><table><thead><tr><th>Employee</th><th>Date</th><th>Recorded</th><th>Missing</th><th>Time to add</th><th></th></tr></thead><tbody>' +
+      miss.map((d) => {
+        const side = d.inTime ? 'out' : 'in';
+        const key = [d.date, d.id, side].join('|');
+        const data = ' data-date="' + d.date + '" data-side="' + side + '"';
+        const time = key in missDrafts ? missDrafts[key] : shiftTime(d.date, side);
+        return '<tr><td><b>' + esc(d.name) + '</b></td><td>' + d.day.slice(0, 1) + d.day.slice(1).toLowerCase() + ', ' + fmtDate(d.date, false) + '</td>' +
+          '<td class="num">' + (d.inTime ? 'In ' + d.inTime : 'Out ' + d.outTime) + '</td><td><span class="pill t-miss">Punch ' + side + '</span></td>' +
+          '<td><input class="input miss-time" type="time" data-miss="' + esc(key) + '" value="' + esc(time) + '" aria-label="Punch ' + side + ' time for ' + esc(d.name) + ' on ' + fmtDate(d.date) + '"></td>' +
+          '<td><div class="miss-act"><button class="btn sm" data-miss-save="' + esc(d.id) + '"' + data + '>Save</button>' +
+          '<button class="btn ghost sm" data-miss-all' + data + ' title="Fill in the form above for everyone on this date">All</button></div></td></tr>';
+      }).join('') + '</tbody></table></div>';
+
+    const list = prefs.punchFixes.filter((f) => f.date >= period.from && f.date <= period.to)
+      .sort((a, b) => a.date.localeCompare(b.date) || a.emp.localeCompare(b.emp) || a.side.localeCompare(b.side));
+    $('fixList').innerHTML = !list.length ? '<p class="note" style="margin:0">No punches added by hand in this period.</p>' : list.map((f) => {
+      const used = daily.filter((d) => d.date === f.date && d.manual.some((m) => m.id === f.id));
+      const person = summary.find((s) => s.id === f.emp);
+      const who = f.emp === '*' ? 'All employees' : person ? person.name : 'ID ' + f.emp;
+      const note = f.emp !== '*' ? '' : 'Used for ' + (used.length ? used.map((d) => d.name).join(', ') : 'nobody');
+      return '<div class="hol-row fix-row"><span class="date">' + fmtDate(f.date) + '</span>' +
+        '<span class="what"><b>' + esc(who) + '</b> · Punch ' + f.side + ' ' + esc(f.time) + (note ? '<small>' + esc(note) + '</small>' : '') + '</span>' +
+        '<input class="input" data-fix-reason="' + esc(f.id) + '" value="' + esc(f.reason) + '" maxlength="80" placeholder="Reason" aria-label="Reason for ' + esc(who) + ' on ' + fmtDate(f.date) + '">' +
+        '<button class="btn ghost icon sm" data-fix-remove="' + esc(f.id) + '" title="Remove" aria-label="Remove punch ' + f.side + ' for ' + esc(who) + ' on ' + fmtDate(f.date) + '">' + icon('close') + '</button></div>';
+    }).join('');
+  }
+
+  function fillFixTimes() {
+    const date = $('fixDate').value;
+    if (!date) return;
+    $('fixIn').value = shiftTime(date, 'in');
+    $('fixOut').value = shiftTime(date, 'out');
+  }
+
+  function setFixScope(scope) {
+    fixScope = scope;
+    document.querySelectorAll('[data-scope]').forEach((b) => {
+      b.classList.toggle('on', b.dataset.scope === scope);
+      b.setAttribute('aria-pressed', String(b.dataset.scope === scope));
+    });
+  }
+
+  function formFixes() {
+    const all = fixScope === 'all';
+    const side = $('fixSide').value;
+    return (side === 'both' ? ['in', 'out'] : [side]).map((sd) => newFix({
+      date: $('fixDate').value,
+      emp: all ? '*' : $('fixEmp').value,
+      side: sd,
+      time: $(sd === 'in' ? 'fixIn' : 'fixOut').value,
+      reason: $('fixReason').value.trim(),
+      replace: all && $('fixReplace').checked,
+      absent: all && $('fixAbsent').checked,
+    }));
+  }
+
+  // Works out what saving these fixes would change, without saving them
+  function checkFixes(list) {
+    const { from, to } = state.data.period;
+    const { date, emp } = list[0];
+    if (!date || date < from || date > to) return { error: 'Choose a date between ' + fmtDate(from) + ' and ' + fmtDate(to) + '.' };
+    if (!emp) return { error: 'Choose an employee.' };
+    if (list.some((f) => !/^\d{2}:\d{2}$/.test(f.time))) return { error: 'Enter the punch time.' };
+    if (list.length === 2 && list[0].time >= list[1].time) return { error: 'Punch out must be later than punch in.' };
+    const before = {};
+    state.data.daily.forEach((d) => (before[d.id + '|' + d.date] = d));
+    const used = parseWith(withFixes(list)).daily
+      .filter((d) => d.date === date && d.manual.some((m) => list.some((f) => f.id === m.id)));
+    const wrong = emp !== '*' && used.find((d) => d.inTime && d.outTime && d.inTime.padStart(5, '0') >= d.outTime.padStart(5, '0'));
+    if (wrong) {
+      return { error: wrong.name + ' would have punch in ' + wrong.inTime + ' and punch out ' + wrong.outTime +
+        '. Punch out must be later. If both times are wrong, choose "Both punch in and punch out" in the form.' };
+    }
+    return { changes: used.map((d) => ({ now: d, was: before[d.id + '|' + d.date] })) };
+  }
+
+  function updateFixForm() {
+    const all = fixScope === 'all';
+    const side = $('fixSide').value;
+    $('fixEmpWrap').classList.toggle('hidden', all);
+    $('fixAllOpts').classList.toggle('hidden', !all);
+    $('fixInWrap').classList.toggle('hidden', side === 'out');
+    $('fixOutWrap').classList.toggle('hidden', side === 'in');
+    const r = checkFixes(formFixes());
+    const label = (d) => ([d.inTime && 'in ' + d.inTime, d.outTime && 'out ' + d.outTime].filter(Boolean).join(', ') || 'no punch') + ' (' + d.status + ')';
+    $('fixSave').disabled = !!r.error || !r.changes.length;
+    $('fixSave').textContent = all && r.changes && r.changes.length ? 'Save for ' + plural(r.changes.length, 'employee') : 'Save';
+    $('fixPreview').innerHTML = r.error ? '<span class="err">' + esc(r.error) + '</span>'
+      : !r.changes.length ? 'Nobody needs this punch on that date with these options.'
+      : '<b>After saving:</b><ul>' + r.changes.map((c) => '<li><b>' + esc(c.now.name) + '</b>: ' + esc(label(c.was)) + ' → ' + esc(label(c.now)) + '</li>').join('') + '</ul>';
+  }
+
+  function saveFixes(list) {
+    const r = checkFixes(list);
+    if (r.error || !r.changes.length) { toast(r.error || 'Nobody needs this punch on that date'); return; }
+    prefs.punchFixes = withFixes(list);
+    list.forEach((f) => delete missDrafts[f.id]);
+    persist(); reparse();
+    toast('Punch saved for ' + (list[0].emp === '*' ? plural(r.changes.length, 'employee') : r.changes[0].now.name));
+  }
+
+  document.querySelectorAll('[data-scope]').forEach((b) => b.addEventListener('click', () => {
+    setFixScope(b.dataset.scope);
+    updateFixForm();
+  }));
+  $('fixForm').addEventListener('change', (e) => {
+    if (e.target.id === 'fixDate') fillFixTimes();
+    updateFixForm();
+  });
+  $('fixForm').addEventListener('submit', (e) => {
+    e.preventDefault();
+    saveFixes(formFixes());
+  });
+  $('missList').addEventListener('input', (e) => {
+    if (e.target.dataset.miss) missDrafts[e.target.dataset.miss] = e.target.value;
+  });
+  $('missList').addEventListener('click', (e) => {
+    const one = e.target.closest('[data-miss-save]');
+    const btn = one || e.target.closest('[data-miss-all]');
+    if (!btn) return;
+    const { date, side } = btn.dataset;
+    const time = btn.closest('tr').querySelector('[data-miss]').value;
+    if (one) { saveFixes([newFix({ date, emp: one.dataset.missSave, side, time })]); return; }
+    setFixScope('all');
+    $('fixDate').value = date;
+    fillFixTimes();
+    $('fixSide').value = side;
+    $(side === 'in' ? 'fixIn' : 'fixOut').value = time;
+    $('fixAbsent').checked = false;
+    $('fixReplace').checked = false;
+    updateFixForm();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  });
+  $('fixList').addEventListener('change', (e) => {
+    const fix = prefs.punchFixes.find((f) => f.id === e.target.dataset.fixReason);
+    if (!fix) return;
+    fix.reason = e.target.value.trim();
+    persist(); reparse();
+  });
+  $('fixList').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-fix-remove]');
+    if (!b) return;
+    prefs.punchFixes = prefs.punchFixes.filter((f) => f.id !== b.dataset.fixRemove);
+    persist(); reparse();
+    toast('Removed');
+  });
 
   // ---------- Payroll table ----------
   // Amount on top, what it is for underneath (one cell per deduction keeps Net pay on screen)
@@ -880,6 +1070,7 @@
       'ID': d.id, 'Name': d.name, 'Date': d.date, 'Day': d.day, 'In': d.inTime, 'Out': d.outTime, 'All Punches': d.punches,
       'Status': d.status, 'Holiday': d.holiday, 'Late (Min)': d.lateMin, 'Before End (Min)': d.earlyMin, 'Overtime (Min)': d.extraMin,
       'Event (Extra Not Counted)': d.extraNote,
+      'Added By Hand': d.manual.map((m) => 'Punch ' + m.side + (m.reason ? ' (' + m.reason + ')' : '')).join(', '),
     }))), 'Daily Attendance');
     const ev = Object.keys(prefs.noExtra).sort().map((d) => ({ 'Date': d, 'Event': prefs.noExtra[d].name, 'Count Extra After': prefs.noExtra[d].after || 'Not counted' }));
     if (ev.length) XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(ev), 'Event Days');
@@ -1063,7 +1254,7 @@
     return '<div class="table-wrap" style="max-height:none"><table>' +
       '<thead><tr><th>Date</th><th>In</th><th>Out</th><th>Status</th><th class="r">Extra (min)</th></tr></thead><tbody>' +
       days.map((d) => '<tr><td>' + d.day.slice(0, 1) + d.day.slice(1, 3).toLowerCase() + ', ' + fmtDate(d.date, false) + '</td><td class="num">' + (d.inTime || '—') +
-        '</td><td class="num">' + (d.outTime || '—') + '</td><td>' + pill(d.status) + (d.holiday ? ' <span class="pill t-off">' + esc(d.holiday) + '</span>' : '') + '</td>' +
+        '</td><td class="num">' + (d.outTime || '—') + '</td><td>' + pill(d.status) + (d.holiday ? ' <span class="pill t-off">' + esc(d.holiday) + '</span>' : '') + manualTag(d) + '</td>' +
         '<td class="r">' + (d.extraMin || '—') + (d.extraNote && d.extraRawMin > d.extraMin ? '<small class="sub">' + esc(d.extraNote) + ', ' + (d.extraRawMin - d.extraMin) + ' not counted</small>' : '') + '</td></tr>').join('') +
       '</tbody></table></div>';
   }
@@ -1079,7 +1270,7 @@
       { label: 'Extra work', tone: 't-info', pick: (d) => d.extraMin > 0, note: (d) => 'out ' + d.outTime + ' · ' + (d.extraMin >= 60 ? hours(d.extraMin) + ' h' : d.extraMin + ' min') + (d.extraNote ? ' (after ' + d.extraNote + ')' : '') },
       { label: 'Not counted (event)', tone: 't-off', pick: (d) => d.extraNote && d.extraRawMin > d.extraMin, note: (d) => d.extraNote + ' · out ' + d.outTime + ' · ' + (d.extraRawMin - d.extraMin) + ' min not counted' },
       { label: 'Absent', tone: 't-bad', pick: (d) => d.status === 'Absent', note: () => '' },
-      { label: 'Missed punch', tone: 't-miss', pick: (d) => has(d, 'Missed Punch'), note: (d) => d.punches ? 'only ' + d.punches : '' },
+      { label: 'Missed punch', tone: 't-miss', pick: (d) => has(d, 'Missed Punch'), note: (d) => 'only ' + (d.inTime || d.outTime) },
     ];
     const which = whichGroups.map((g) => {
       const list = days.filter(g.pick);

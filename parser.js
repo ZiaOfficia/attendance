@@ -20,6 +20,10 @@
     // 'YYYY-MM-DD' -> {name, after}: party / event days where staying late is not extra work.
     // after = 'HH:MM' counts only the time past it; blank = no extra work that day.
     noExtraDays: {},
+    // Missed punches entered by hand: {id, date, emp, side, time, reason, replace, absent}
+    // emp = employee ID or '*' for everyone; side = 'in' or 'out'; time = 'HH:MM'.
+    // For everyone: replace also overwrites machine punches, absent also covers people with no punch that day.
+    punchFixes: [],
   };
 
   const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -120,6 +124,9 @@
       });
     }
 
+    const fixesByDate = {};
+    opt.punchFixes.forEach((f) => (fixesByDate[f.date] = fixesByDate[f.date] || []).push(f));
+
     const daily = [];
     employees.forEach((emp) => {
       period.days.forEach((day) => {
@@ -128,45 +135,67 @@
         const ex = exceptions[emp.id + '|' + day.iso] || { late: 0, early: 0, absence: 0 };
         // A lone punch in the afternoon is a check-out with a missed check-in
         const loneOut = times.length === 1 && parseInt(times[0], 10) >= 14;
-        const inTime = loneOut ? '' : times[0] || '';
-        const outTime = times.length > 1 ? times[times.length - 1] : loneOut ? times[0] : '';
+        let inTime = loneOut ? '' : times[0] || '';
+        let outTime = times.length > 1 ? times[times.length - 1] : loneOut ? times[0] : '';
 
         const exit = day.dayName === 'SAT' ? SATURDAY_EXIT : WEEKDAY_EXIT;
         const shiftEnd = exit.end;
-        const inMin = inTime ? minutes(inTime) : null;
-        const outMin = times.length > 1 || loneOut ? minutes(outTime) : null;
         let lateMin = 0;
         let earlyMin = 0;
-        let lateCount = 0; // Lates charged against this day: late entry and late-counted exit each count once
+        let lateCount = 0; // Lates charged against this day: late entry and/or late-counted exit count as one late at most
 
         const holiday = opt.holidays[day.iso] || (opt.sundaysOff && day.dayName === 'SUN' ? 'Sunday' : '');
 
         // No shift code = off in the machine's schedule, unless those offs are ignored
         const scheduleOff = !opt.ignoreScheduleOff && (code === '' || code === undefined);
 
+        // Missed punches entered by hand. A fix for one person always wins over a fix for everyone.
+        const fixes = fixesByDate[day.iso] || [];
+        const own = fixes.filter((f) => f.emp === emp.id);
+        const dayOff = holiday || scheduleOff || code === '25' || code === '26';
+        const manual = []; // Fixes used on this day
+        ['in', 'out'].forEach((side) => {
+          let fix = own.find((f) => f.side === side);
+          if (!fix) {
+            fix = fixes.find((f) => f.emp === '*' && f.side === side);
+            if (!fix) return;
+            if (!times.length && !own.length && (!fix.absent || dayOff)) return; // Did not come that day
+            if ((side === 'in' ? inTime : outTime) && !fix.replace) return; // Already punched
+            const other = side === 'in' ? outTime : inTime;
+            // Skip people it cannot be true for, e.g. out at 13:00 for someone who came at 13:30
+            if (other && (side === 'in' ? minutes(fix.time) >= minutes(other) : minutes(fix.time) <= minutes(other))) return;
+          }
+          if (side === 'in') inTime = fix.time;
+          else outTime = fix.time;
+          manual.push({ id: fix.id, side, reason: fix.reason || '' });
+        });
+        const inMin = inTime ? minutes(inTime) : null;
+        const outMin = outTime ? minutes(outTime) : null;
+        const came = inMin !== null || outMin !== null;
+
         let status;
-        if (holiday || scheduleOff) status = times.length ? 'Present (Holiday)' : 'Holiday';
+        if (holiday || scheduleOff) status = came ? 'Present (Holiday)' : 'Holiday';
         else if (code === '25') status = 'Leave';
         else if (code === '26') status = 'Out';
-        else if (!times.length) status = 'Absent';
+        else if (!came) status = 'Absent';
         else {
           const flags = [];
           if (inMin !== null && inMin > HALF_DAY_AFTER) flags.push('Half Day');
           else if (inMin !== null && inMin > SHIFT_START) {
             flags.push('Late');
             lateMin = inMin - SHIFT_START;
-            lateCount++;
+            lateCount = 1;
           }
-          if (times.length > 1 && outMin < shiftEnd) {
+          if (inMin !== null && outMin !== null && outMin < shiftEnd) {
             earlyMin = shiftEnd - outMin;
             if (outMin < exit.halfDayBefore) {
               if (!flags.includes('Half Day')) flags.push('Half Day');
             } else if (outMin < exit.lateBefore) {
               flags.push('Left Early');
-              lateCount++;
+              lateCount = 1;
             } else earlyMin = 0; // Grace window (6:15-6:29 PM, Sat 4:15-4:29 PM): not flagged or counted
           }
-          if (times.length === 1) flags.push('Missed Punch');
+          if (inMin === null || outMin === null) flags.push('Missed Punch');
           status = flags.length ? flags.join(', ') : 'Present';
         }
 
@@ -187,7 +216,8 @@
           day: day.dayName,
           inTime,
           outTime,
-          punches: times.join(' '),
+          punches: times.join(' '), // Machine punches only
+          manual,
           lateMin,
           earlyMin,
           lateCount,
