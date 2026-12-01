@@ -6,7 +6,7 @@
   const DAY_NAMES = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
   // Office rules (minutes since midnight)
   const SHIFT_START = 10 * 60 + 45; // 10:45 AM entry, every working day
-  const HALF_DAY_AFTER = 11 * 60 + 30; // Punching in after 11:30 AM is a half day
+  const HALF_DAY_AFTER = 11 * 60 + 35; // Punching in after 11:35 AM is a half day (11:31-11:35 is only a late)
   // Exit rules. Leaving before halfDayBefore = half day; before lateBefore = a late;
   // lateBefore up to end = grace; after end = extra work (overtime).
   const WEEKDAY_EXIT = { halfDayBefore: 17 * 60 + 30, lateBefore: 18 * 60 + 15, end: 18 * 60 + 30 }; // 5:30, 6:15, 6:30 PM
