@@ -15,7 +15,7 @@
 
   // ---------- Saved preferences (this browser only) ----------
   const STORE_KEY = 'attendance.v1';
-  const DEFAULT_SETTINGS = { basis: '30', half: '0.5', fine: 100, free: 2, ot: 'none', otRate: 0, paidLeaves: 2, ignoreOff: false, sundayOff: true };
+  const DEFAULT_SETTINGS = { basis: '30', half: '0.5', fine: 100, free: 2, ot: 'none', otRate: 0, paidLeaves: 2, latesPerLeave: 4, ignoreOff: false, sundayOff: true };
   const saved = (() => { try { return JSON.parse(localStorage.getItem(STORE_KEY)) || {}; } catch (e) { return {}; } })();
   const prefs = {
     salaries: saved.salaries || {},
@@ -165,6 +165,8 @@
 
     const months = new Set(state.data.daily.map((d) => d.date.slice(0, 7))).size || 1;
     const allowanceTotal = allowance * months;
+    const latesPerLeave = Math.max(0, Math.floor(Number(s.latesPerLeave) || 0));
+    const fine = Math.max(0, Number(s.fine) || 0);
 
     state.pay = state.data.summary.map((e) => {
       const salary = Math.max(0, Number(prefs.salaries[e.id]) || 0);
@@ -179,11 +181,13 @@
       const unpaidDays = offDays - paidLeave;
       const absentDed = Math.round(unpaidDays * dayRate); // Unpaid days off: absences and leave beyond the paid allowance
       const halfDed = Math.round(e.halfDays * Number(s.half) * dayRate);
-      // Paid leaves not taken are worth a day's pay each and cancel late fines (never more than the fine)
+      // Paid leaves not taken cancel late fines (never more than the fine)
       const unusedLeave = Math.max(0, allowanceTotal - paidLeave);
       const lateFineRaw = e.lateFine;
-      const lateAdjust = Math.min(lateFineRaw, Math.round(unusedLeave * dayRate));
-      const lateFine = lateFineRaw - lateAdjust;
+      // Each unused paid leave cancels latesPerLeave charged lates (not tied to salary)
+      const latesCovered = Math.min(e.chargedLates, unusedLeave * latesPerLeave);
+      const lateAdjust = latesCovered * fine;
+      const lateFine = Math.max(0, lateFineRaw - lateAdjust);
       const otRate = s.ot === 'auto' ? dayRate / WEEKDAY_SHIFT_HOURS : s.ot === 'fixed' ? Math.max(0, Number(s.otRate) || 0) : 0;
       const otPay = Math.round((e.extraMin / 60) * otRate);
       const deductions = absentDed + halfDed + lateFine;
@@ -191,7 +195,7 @@
         id: e.id, name: e.name, dept: e.dept, salary, hasSalary: salary > 0, dayRate,
         workingDays: e.scheduledDays, presentDays: e.presentDays, wfhDays: e.wfhDays,
         absentDays: e.absentDays, autoOff, leavesEntered, offDays, paidLeave, unpaidDays, unusedLeave, absentDed, halfDays: e.halfDays, halfDed,
-        lateTimes: e.lateTimes, lateRelief: e.lateRelief, chargedLates: e.chargedLates, lateFineRaw, lateAdjust, lateFine,
+        lateTimes: e.lateTimes, lateRelief: e.lateRelief, chargedLates: e.chargedLates, lateFineRaw, latesCovered, lateAdjust, lateFine,
         leaveDays: e.leaveDays, otMin: e.extraMin, otPay, deductions,
         net: salary ? Math.max(0, salary - deductions + otPay) : 0,
       };
@@ -368,7 +372,7 @@
     else hbar('fine', 'fineBox', fined.map((p) => p.name), fined.map((p) => p.lateFine), {
       fmt: (v) => rs(v),
       tip: (i) => ['Late ' + fined[i].lateTimes + ' times · ' + fined[i].lateRelief + ' excused',
-        fined[i].chargedLates + ' × Rs ' + prefs.settings.fine + (fined[i].lateAdjust ? ' − ' + rs(fined[i].lateAdjust) + ' unused paid leave' : '')],
+        fined[i].chargedLates + ' × Rs ' + prefs.settings.fine + (fined[i].latesCovered ? ' − ' + plural(fined[i].latesCovered, 'late') + ' removed for unused paid leave' : '')],
     });
 
     renderOtChart(sum);
@@ -1106,13 +1110,13 @@
   }
   const plural = (n, w) => n + ' ' + w + (n === 1 ? '' : 's');
 
-  // How unused paid leave was set against the late fine, e.g. "1 unused × Rs 400 = Rs 400"
+  // How unused paid leave was set against the late fine, e.g. "1 unused × 4 lates = 4 lates"
   function adjustNote(p) {
     if (!p.unusedLeave) return p.lateFineRaw ? 'No unused leave' : '';
-    if (!p.hasSalary) return p.lateFineRaw ? p.unusedLeave + ' unused, enter salary' : p.unusedLeave + ' unused';
-    const worth = Math.round(p.unusedLeave * p.dayRate);
-    return p.unusedLeave + ' unused × Rs ' + int(p.dayRate) + ' = Rs ' + int(worth) +
-      (p.lateFineRaw && worth > p.lateAdjust ? '<br>Rs ' + int(p.lateAdjust) + ' used' : '');
+    const per = Math.max(0, Math.floor(Number(prefs.settings.latesPerLeave) || 0));
+    const canCover = p.unusedLeave * per;
+    return p.unusedLeave + ' unused × ' + per + ' lates = ' + plural(canCover, 'late') +
+      (p.latesCovered ? '<br>' + p.latesCovered + ' removed × Rs ' + int(prefs.settings.fine) : '');
   }
 
   // Cells after the two inputs (salary, leaves taken)
@@ -1169,7 +1173,7 @@
     const basisText = s.basis === 'calendar' ? 'days in the month' : s.basis + ' days';
     $('payRuleNote').textContent = 'Per day = salary ÷ ' + basisText + ' · half day = ' +
       (s.half === '0.5' ? 'half a day' : s.half === '1' ? 'a full day' : 'no deduction') +
-      ' · late = Rs ' + s.fine + ' after ' + s.free + ' free each month · ' + s.paidLeaves + ' paid leaves each month, unused ones cancel late fines';
+      ' · late = Rs ' + s.fine + ' after ' + s.free + ' free each month · ' + s.paidLeaves + ' paid leaves each month, each unused one removes ' + s.latesPerLeave + ' lates';
     $('payTable').innerHTML = '<thead><tr><th>Employee</th><th class="r">Monthly salary (Rs)</th><th class="r">Leaves taken</th><th class="r">Per day</th>' +
       '<th class="r">Present</th><th class="r">Days off</th><th class="r">Unpaid days</th><th class="r">Half days</th>' +
       '<th class="r">Late fine</th><th class="r">Unused leave<br>adjustment</th><th class="r">Late fine<br>to pay</th><th class="r">Overtime</th><th class="r">Net pay</th></tr></thead><tbody>' +
@@ -1224,7 +1228,7 @@
       'Working Days': x.workingDays, 'Present Days': x.presentDays, 'Work From Home Days': x.wfhDays, 'Absent Days': x.absentDays, 'Leave Days': x.leaveDays,
       'Leaves Taken': x.offDays, 'Paid Leaves Used': x.paidLeave, 'Paid Leaves Unused': x.unusedLeave, 'Unpaid Days': x.unpaidDays, 'Unpaid Days Deduction': x.absentDed,
       'Half Days': x.halfDays, 'Half Day Deduction': x.halfDed, 'Lates': x.lateTimes, 'Lates Excused': x.lateRelief,
-      'Lates Charged': x.chargedLates, 'Late Fine Before Adjustment': x.lateFineRaw, 'Adjusted From Unused Leave': x.lateAdjust, 'Late Fine': x.lateFine,
+      'Lates Charged': x.chargedLates, 'Late Fine Before Adjustment': x.lateFineRaw, 'Lates Removed For Unused Leave': x.latesCovered, 'Adjusted From Unused Leave': x.lateAdjust, 'Late Fine': x.lateFine,
       'Overtime (Hours)': +(x.otMin / 60).toFixed(2), 'Overtime Pay': x.otPay, 'Total Deductions': x.deductions, 'Net Pay': x.net,
     }));
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(payroll), 'Payroll');
@@ -1297,7 +1301,7 @@
 
     const s = prefs.settings;
     $('r-basis').value = s.basis; $('r-half').value = s.half; $('r-fine').value = s.fine; $('r-free').value = s.free;
-    $('r-ot').value = s.ot; $('r-otRate').value = s.otRate; $('r-paidLeaves').value = s.paidLeaves;
+    $('r-ot').value = s.ot; $('r-otRate').value = s.otRate; $('r-paidLeaves').value = s.paidLeaves; $('r-latesPerLeave').value = s.latesPerLeave;
     $('r-ignoreOff').checked = s.ignoreOff === true;
     $('r-sundayOff').checked = s.sundayOff !== false;
     $('r-otRateWrap').classList.toggle('hidden', s.ot !== 'fixed');
@@ -1337,7 +1341,7 @@
     if (a) toast(a.value ? 'Only extra work after ' + a.value + ' counts' : 'No extra work counted that day');
   });
 
-  const RULES = { 'r-basis': 'basis', 'r-half': 'half', 'r-fine': 'fine', 'r-free': 'free', 'r-ot': 'ot', 'r-otRate': 'otRate', 'r-paidLeaves': 'paidLeaves', 'r-ignoreOff': 'ignoreOff', 'r-sundayOff': 'sundayOff' };
+  const RULES = { 'r-basis': 'basis', 'r-half': 'half', 'r-fine': 'fine', 'r-free': 'free', 'r-ot': 'ot', 'r-otRate': 'otRate', 'r-paidLeaves': 'paidLeaves', 'r-latesPerLeave': 'latesPerLeave', 'r-ignoreOff': 'ignoreOff', 'r-sundayOff': 'sundayOff' };
   Object.keys(RULES).forEach((id) => $(id).addEventListener('change', (e) => {
     prefs.settings[RULES[id]] = e.target.type === 'checkbox' ? e.target.checked : e.target.value;
     persist();
@@ -1409,7 +1413,8 @@
       line('Half days · ' + p.halfDays, p.halfDed ? '−' + rs(p.halfDed) : rs(0), p.halfDed ? '--bad-text' : '') +
       line('Late fine · ' + p.chargedLates + ' × Rs ' + int(prefs.settings.fine) + ' (' + p.lateTimes + ' lates, ' + p.lateRelief + ' free)',
         p.lateFineRaw ? '−' + rs(p.lateFineRaw) : rs(0), p.lateFineRaw ? '--bad-text' : '') +
-      line('Unused paid leave · ' + adjustNote(p).replace('<br>', ', '), p.lateAdjust ? '+' + rs(p.lateAdjust) : rs(0), p.lateAdjust ? '--good-text' : '') +      line('Overtime · ' + hours(p.otMin) + ' h', p.otPay ? '+' + rs(p.otPay) : rs(0), p.otPay ? '--good-text' : '') +
+      line('Unused paid leave · ' + adjustNote(p).replace('<br>', ', '), p.lateAdjust ? '+' + rs(p.lateAdjust) : rs(0), p.lateAdjust ? '--good-text' : '') +
+      line('Overtime · ' + hours(p.otMin) + ' h', p.otPay ? '+' + rs(p.otPay) : rs(0), p.otPay ? '--good-text' : '') +
       '<div class="total"><span>Net pay</span><b>' + rs(p.net) + '</b></div></div>'
       : '<p class="note" style="margin:0">Enter a monthly salary to see the deductions and net pay.</p>';
   }
