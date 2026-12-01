@@ -19,6 +19,7 @@
   const saved = (() => { try { return JSON.parse(localStorage.getItem(STORE_KEY)) || {}; } catch (e) { return {}; } })();
   const prefs = {
     salaries: saved.salaries || {},
+    leaves: saved.leaves || {}, // 'YYYY-MM|id' -> leaves taken that month, entered by hand in Payroll
     holidays: saved.holidays || {},
     noExtra: saved.noExtra || {}, // 'YYYY-MM-DD' -> {name, after}: party / event days, extra work not counted
     punchFixes: Array.isArray(saved.punchFixes) ? saved.punchFixes : [], // Missed punches entered by hand, see parser.js
@@ -162,29 +163,42 @@
       m[d.date.slice(0, 7)] = (m[d.date.slice(0, 7)] || 0) + 1;
     });
 
+    const months = new Set(state.data.daily.map((d) => d.date.slice(0, 7))).size || 1;
+    const allowanceTotal = allowance * months;
+
     state.pay = state.data.summary.map((e) => {
       const salary = Math.max(0, Number(prefs.salaries[e.id]) || 0);
       const dayRate = salary / basis;
-      const offDays = e.absentDays + e.leaveDays;
-      const paidLeave = Object.values(offByMonth[e.id] || {}).reduce((t, n) => t + Math.min(allowance, n), 0);
+      const autoOff = e.absentDays + e.leaveDays;
+      const entered = prefs.leaves[leaveKey(e.id)];
+      const leavesEntered = entered !== undefined;
+      // Leaves entered by hand replace the days off read from the report
+      const offDays = leavesEntered ? entered : autoOff;
+      const paidLeave = leavesEntered ? Math.min(allowanceTotal, offDays)
+        : Object.values(offByMonth[e.id] || {}).reduce((t, n) => t + Math.min(allowance, n), 0);
       const unpaidDays = offDays - paidLeave;
       const absentDed = Math.round(unpaidDays * dayRate); // Unpaid days off: absences and leave beyond the paid allowance
       const halfDed = Math.round(e.halfDays * Number(s.half) * dayRate);
-      const lateFine = e.lateFine;
+      // Paid leaves not taken are worth a day's pay each and cancel late fines (never more than the fine)
+      const unusedLeave = Math.max(0, allowanceTotal - paidLeave);
+      const lateFineRaw = e.lateFine;
+      const lateAdjust = Math.min(lateFineRaw, Math.round(unusedLeave * dayRate));
+      const lateFine = lateFineRaw - lateAdjust;
       const otRate = s.ot === 'auto' ? dayRate / WEEKDAY_SHIFT_HOURS : s.ot === 'fixed' ? Math.max(0, Number(s.otRate) || 0) : 0;
       const otPay = Math.round((e.extraMin / 60) * otRate);
       const deductions = absentDed + halfDed + lateFine;
       return {
         id: e.id, name: e.name, dept: e.dept, salary, hasSalary: salary > 0, dayRate,
         workingDays: e.scheduledDays, presentDays: e.presentDays, wfhDays: e.wfhDays,
-        absentDays: e.absentDays, offDays, paidLeave, unpaidDays, absentDed, halfDays: e.halfDays, halfDed,
-        lateTimes: e.lateTimes, lateRelief: e.lateRelief, chargedLates: e.chargedLates, lateFine,
+        absentDays: e.absentDays, autoOff, leavesEntered, offDays, paidLeave, unpaidDays, unusedLeave, absentDed, halfDays: e.halfDays, halfDed,
+        lateTimes: e.lateTimes, lateRelief: e.lateRelief, chargedLates: e.chargedLates, lateFineRaw, lateAdjust, lateFine,
         leaveDays: e.leaveDays, otMin: e.extraMin, otPay, deductions,
         net: salary ? Math.max(0, salary - deductions + otPay) : 0,
       };
     });
   }
   const payOf = (id) => state.pay.find((p) => p.id === id);
+  function leaveKey(id) { return state.data.period.from.slice(0, 7) + '|' + id; }
 
   // ---------- Tabs ----------
   document.querySelectorAll('[data-tab]').forEach((b) => b.addEventListener('click', () => showTab(b.dataset.tab)));
@@ -250,7 +264,8 @@
       kpi('Lates', tot('lateTimes'), 'clock', 't-warn', tot('chargedLates') + ' charged · ' + tot('lateRelief') + ' excused'),
       kpi('Half days', tot('halfDays'), 'half', 't-half', 'Late arrival or early exit'),
       kpi('Absent days', tot('absentDays'), 'x', 't-bad', tot('missedPunches') + ' missed punches to check'),
-      kpi('Late fines', rs(tot('lateFine')), 'coin', 't-warn', 'Rs ' + prefs.settings.fine + ' per charged late'),
+      kpi('Late fines', rs(state.pay.reduce((t, p) => t + p.lateFine, 0)), 'coin', 't-warn', 'Rs ' + prefs.settings.fine + ' per charged late' +
+        (state.pay.some((p) => p.lateAdjust) ? ' · after unused paid leave' : '')),
       kpi('Overtime', hours(tot('extraMin')) + '<small>h</small>', 'plus', 't-info',
         tot('eventMin') ? '+' + hours(tot('eventMin')) + ' h party / event, not counted' : 'No party days marked'),
       kpi('Net payroll', withSalary.length ? rs(net) : '—', 'wallet', 't-info',
@@ -348,12 +363,12 @@
     });
 
     $('fineSub').textContent = 'Rs ' + prefs.settings.fine + ' per late, first ' + prefs.settings.free + ' each month excused';
-    const fined = sum.filter((s) => s.lateFine > 0).sort((a, b) => b.lateFine - a.lateFine);
+    const fined = state.pay.filter((p) => p.lateFine > 0).sort((a, b) => b.lateFine - a.lateFine);
     if (!fined.length) emptyBox('fine', 'fineBox', 'No late fines in this period.');
-    else hbar('fine', 'fineBox', fined.map((s) => s.name), fined.map((s) => s.lateFine), {
+    else hbar('fine', 'fineBox', fined.map((p) => p.name), fined.map((p) => p.lateFine), {
       fmt: (v) => rs(v),
       tip: (i) => ['Late ' + fined[i].lateTimes + ' times · ' + fined[i].lateRelief + ' excused',
-        fined[i].chargedLates + ' × Rs ' + prefs.settings.fine],
+        fined[i].chargedLates + ' × Rs ' + prefs.settings.fine + (fined[i].lateAdjust ? ' − ' + rs(fined[i].lateAdjust) + ' unused paid leave' : '')],
     });
 
     renderOtChart(sum);
@@ -595,7 +610,7 @@
       '<div class="grid kpis">' +
         kpi('Attendance', rate + '<small>%</small>', 'check', 't-good', s.presentDays + ' of ' + s.scheduledDays + ' working days' +
           (s.wfhDays ? ' · ' + s.wfhDays + ' from home' : '')) +
-        kpi('Lates', s.lateTimes, 'clock', 't-warn', s.chargedLates + ' charged · ' + rs(s.lateFine)) +
+        kpi('Lates', s.lateTimes, 'clock', 't-warn', s.chargedLates + ' charged · ' + rs(p.lateFine)) +
         kpi('Half days', s.halfDays, 'half', 't-half', p.halfDed ? '−' + rs(p.halfDed) : '') +
         kpi('Absent / leave', s.absentDays + s.leaveDays, 'x', 't-bad', s.absentDays + ' absent · ' + s.leaveDays + ' leave') +
         kpi('Extra work', hours(s.extraMin) + '<small>h</small>', 'plus', 't-info', s.extraDays + ' days' + (notCounted ? ' · ' + hours(notCounted) + ' h not counted' : '')) +
@@ -1091,16 +1106,31 @@
   }
   const plural = (n, w) => n + ' ' + w + (n === 1 ? '' : 's');
 
+  // How unused paid leave was set against the late fine, e.g. "1 unused × Rs 400 = Rs 400"
+  function adjustNote(p) {
+    if (!p.unusedLeave) return p.lateFineRaw ? 'No unused leave' : '';
+    if (!p.hasSalary) return p.lateFineRaw ? p.unusedLeave + ' unused, enter salary' : p.unusedLeave + ' unused';
+    const worth = Math.round(p.unusedLeave * p.dayRate);
+    return p.unusedLeave + ' unused × Rs ' + int(p.dayRate) + ' = Rs ' + int(worth) +
+      (p.lateFineRaw && worth > p.lateAdjust ? '<br>Rs ' + int(p.lateAdjust) + ' used' : '');
+  }
+
+  // Cells after the two inputs (salary, leaves taken)
   function payCells(p) {
     return [
       '<td class="r dim">' + (p.hasSalary ? int(p.dayRate) : '—') + '</td>',
       '<td class="r">' + p.presentDays + ' / ' + p.workingDays +
         (p.wfhDays ? '<small class="sub">' + p.wfhDays + ' from home</small>' : '') + '</td>',
       '<td class="r">' + (p.offDays ? plural(p.offDays, 'day') : '<span class="dim">—</span>') +
-        (p.offDays ? '<small class="sub">' + p.paidLeave + ' paid · ' + p.unpaidDays + ' unpaid</small>' : '') + '</td>',
+        '<small class="sub">' + (p.offDays ? p.paidLeave + ' paid · ' + p.unpaidDays + ' unpaid' : '') +
+        (p.unusedLeave ? (p.offDays ? ' · ' : '') + p.unusedLeave + ' unused' : '') + '</small></td>',
       amt(p.absentDed, '−', p.unpaidDays ? plural(p.unpaidDays, 'day') : ''),
       amt(p.halfDed, '−', p.halfDays ? plural(p.halfDays, 'half day') : ''),
-      amt(p.lateFine, '−', p.lateTimes ? p.chargedLates + ' of ' + plural(p.lateTimes, 'late') : ''),
+      amt(p.lateFineRaw, '−', p.chargedLates ? p.chargedLates + ' × Rs ' + int(prefs.settings.fine) +
+        (p.lateRelief ? '<br>' + p.lateRelief + ' free' : '') : p.lateTimes ? plural(p.lateTimes, 'late') + ', all free' : ''),
+      amt(p.lateAdjust, '+', adjustNote(p)),
+      '<td class="r"><div class="' + (p.lateFine ? 'neg' : 'dim') + '" style="font-weight:700">' + (p.lateFine ? '−' + int(p.lateFine) : p.lateFineRaw ? '0' : '—') + '</div>' +
+        (p.lateAdjust ? '<small class="sub">' + int(p.lateFineRaw) + ' − ' + int(p.lateAdjust) + '</small>' : '') + '</td>',
       amt(p.otPay, '+', p.otMin ? hours(p.otMin) + ' h' : ''),
       '<td class="r net">' + (p.hasSalary ? rs(p.net) : '<span style="color:var(--muted);font-weight:500">Enter salary</span>') + '</td>',
     ];
@@ -1109,10 +1139,12 @@
   function payFoot() {
     const t = (k) => state.pay.reduce((a, p) => a + p[k], 0);
     const salaried = state.pay.filter((p) => p.hasSalary);
-    return '<tr><td>Total</td><td class="r">' + rs(t('salary')) + '</td><td></td><td></td>' +
+    return '<tr><td>Total</td><td class="r">' + rs(t('salary')) + '</td><td class="r">' + t('offDays') + '</td><td></td><td></td>' +
       '<td class="r">' + plural(t('offDays'), 'day') + '<small class="sub">' + t('paidLeave') + ' paid</small></td>' +
       amt(t('absentDed'), '−', plural(t('unpaidDays'), 'day')) + amt(t('halfDed'), '−', plural(t('halfDays'), 'half day')) +
-      amt(t('lateFine'), '−', t('chargedLates') + ' charged') + amt(t('otPay'), '+', hours(t('otMin')) + ' h') +
+      amt(t('lateFineRaw'), '−', t('chargedLates') + ' charged') + amt(t('lateAdjust'), '+', '') +
+      '<td class="r"><div class="' + (t('lateFine') ? 'neg' : 'dim') + '" style="font-weight:700">' + (t('lateFine') ? '−' + int(t('lateFine')) : '0') + '</div></td>' +
+      amt(t('otPay'), '+', hours(t('otMin')) + ' h') +
       '<td class="r net">' + rs(salaried.reduce((a, p) => a + p.net, 0)) + '</td></tr>';
   }
 
@@ -1122,7 +1154,7 @@
     $('payKpis').innerHTML = [
       kpi('Total salaries', rs(t('salary')), 'wallet', 't-info', salaried.length + ' of ' + state.pay.length + ' entered'),
       kpi('Deductions', rs(t('absentDed') + t('halfDed')), 'x', 't-bad', t('unpaidDays') + ' unpaid days off, ' + t('halfDays') + ' half days'),
-      kpi('Late fines', rs(t('lateFine')), 'clock', 't-warn', t('chargedLates') + ' charged lates'),
+      kpi('Late fines', rs(t('lateFine')), 'clock', 't-warn', rs(t('lateFineRaw')) + ' − ' + rs(t('lateAdjust')) + ' unused leave'),
       kpi('Overtime pay', rs(t('otPay')), 'plus', 't-good', hours(t('otMin')) + ' hours worked'),
       kpi('Net payable', rs(salaried.reduce((a, p) => a + p.net, 0)), 'coin', 't-info', 'For this period'),
     ].join('');
@@ -1137,13 +1169,15 @@
     const basisText = s.basis === 'calendar' ? 'days in the month' : s.basis + ' days';
     $('payRuleNote').textContent = 'Per day = salary ÷ ' + basisText + ' · half day = ' +
       (s.half === '0.5' ? 'half a day' : s.half === '1' ? 'a full day' : 'no deduction') +
-      ' · late = Rs ' + s.fine + ' after ' + s.free + ' free each month · ' + s.paidLeaves + ' paid days off each month';
-    $('payTable').innerHTML = '<thead><tr><th>Employee</th><th class="r">Monthly salary (Rs)</th><th class="r">Per day</th>' +
+      ' · late = Rs ' + s.fine + ' after ' + s.free + ' free each month · ' + s.paidLeaves + ' paid leaves each month, unused ones cancel late fines';
+    $('payTable').innerHTML = '<thead><tr><th>Employee</th><th class="r">Monthly salary (Rs)</th><th class="r">Leaves taken</th><th class="r">Per day</th>' +
       '<th class="r">Present</th><th class="r">Days off</th><th class="r">Unpaid days</th><th class="r">Half days</th>' +
-      '<th class="r">Late fines</th><th class="r">Overtime</th><th class="r">Net pay</th></tr></thead><tbody>' +
+      '<th class="r">Late fine</th><th class="r">Unused leave<br>adjustment</th><th class="r">Late fine<br>to pay</th><th class="r">Overtime</th><th class="r">Net pay</th></tr></thead><tbody>' +
       state.pay.map((p) => '<tr data-id="' + esc(p.id) + '"><td><div class="who"><span class="avatar">' + esc(initials(p.name)) + '</span>' +
         '<div><button class="link" data-emp="' + esc(p.id) + '">' + esc(p.name) + '</button><small>ID ' + esc(p.id) + (p.dept ? ' · ' + esc(p.dept) : '') + '</small></div></div></td>' +
         '<td class="r"><input class="money-in" inputmode="numeric" data-salary="' + esc(p.id) + '" value="' + (p.salary || '') + '" placeholder="0" aria-label="Monthly salary for ' + esc(p.name) + '"></td>' +
+        '<td class="r"><input class="money-in leave-in" inputmode="decimal" data-leaves="' + esc(p.id) + '" value="' + (p.leavesEntered ? p.offDays : '') + '" placeholder="' + p.autoOff + '"' +
+          ' title="Leave empty to use the ' + p.autoOff + ' absent / leave days from the report" aria-label="Leaves taken by ' + esc(p.name) + '"></td>' +
         payCells(p).join('') + '</tr>').join('') +
       '</tbody><tfoot>' + payFoot() + '</tfoot>';
     renderPayKpis();
@@ -1156,15 +1190,24 @@
     computePay();
   }
 
+  function setLeaves(id, raw) {
+    const txt = String(raw).trim();
+    if (txt === '') delete prefs.leaves[leaveKey(id)];
+    else prefs.leaves[leaveKey(id)] = Math.max(0, Number(txt.replace(/[^\d.]/g, '')) || 0);
+    persist();
+    computePay();
+  }
+
   $('payTable').addEventListener('input', (e) => {
-    const inp = e.target.closest('[data-salary]');
+    const inp = e.target.closest('[data-salary], [data-leaves]');
     if (!inp) return;
-    setSalary(inp.dataset.salary, inp.value);
+    const id = inp.dataset.salary || inp.dataset.leaves;
+    if (inp.dataset.salary) setSalary(id, inp.value); else setLeaves(id, inp.value);
     const row = inp.closest('tr');
     const tmp = document.createElement('tbody');
-    tmp.innerHTML = '<tr><td></td><td></td>' + payCells(payOf(inp.dataset.salary)).join('') + '</tr>';
+    tmp.innerHTML = '<tr><td></td><td></td><td></td>' + payCells(payOf(id)).join('') + '</tr>';
     const fresh = tmp.firstChild.cells;
-    for (let i = row.cells.length - 1; i >= 2; i--) row.replaceChild(fresh[i], row.cells[i]);
+    for (let i = row.cells.length - 1; i >= 3; i--) row.replaceChild(fresh[i], row.cells[i]);
     $('payTable').tFoot.innerHTML = payFoot();
     renderPayKpis();
     renderKpis();
@@ -1179,9 +1222,9 @@
     const payroll = state.pay.map((x) => ({
       'ID': x.id, 'Name': x.name, 'Department': x.dept, 'Monthly Salary': x.salary, 'Per Day': Math.round(x.dayRate),
       'Working Days': x.workingDays, 'Present Days': x.presentDays, 'Work From Home Days': x.wfhDays, 'Absent Days': x.absentDays, 'Leave Days': x.leaveDays,
-      'Paid Leaves Used': x.paidLeave, 'Unpaid Days': x.unpaidDays, 'Unpaid Days Deduction': x.absentDed,
+      'Leaves Taken': x.offDays, 'Paid Leaves Used': x.paidLeave, 'Paid Leaves Unused': x.unusedLeave, 'Unpaid Days': x.unpaidDays, 'Unpaid Days Deduction': x.absentDed,
       'Half Days': x.halfDays, 'Half Day Deduction': x.halfDed, 'Lates': x.lateTimes, 'Lates Excused': x.lateRelief,
-      'Lates Charged': x.chargedLates, 'Late Fine': x.lateFine,
+      'Lates Charged': x.chargedLates, 'Late Fine Before Adjustment': x.lateFineRaw, 'Adjusted From Unused Leave': x.lateAdjust, 'Late Fine': x.lateFine,
       'Overtime (Hours)': +(x.otMin / 60).toFixed(2), 'Overtime Pay': x.otPay, 'Total Deductions': x.deductions, 'Net Pay': x.net,
     }));
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(payroll), 'Payroll');
@@ -1364,8 +1407,9 @@
       line('Monthly salary', rs(p.salary)) +
       line('Days off · ' + plural(p.offDays, 'day') + ', ' + p.paidLeave + ' paid', p.absentDed ? '−' + rs(p.absentDed) : rs(0), p.absentDed ? '--bad-text' : '') +
       line('Half days · ' + p.halfDays, p.halfDed ? '−' + rs(p.halfDed) : rs(0), p.halfDed ? '--bad-text' : '') +
-      line('Late fines · ' + p.chargedLates + ' of ' + p.lateTimes + ' charged', p.lateFine ? '−' + rs(p.lateFine) : rs(0), p.lateFine ? '--bad-text' : '') +
-      line('Overtime · ' + hours(p.otMin) + ' h', p.otPay ? '+' + rs(p.otPay) : rs(0), p.otPay ? '--good-text' : '') +
+      line('Late fine · ' + p.chargedLates + ' × Rs ' + int(prefs.settings.fine) + ' (' + p.lateTimes + ' lates, ' + p.lateRelief + ' free)',
+        p.lateFineRaw ? '−' + rs(p.lateFineRaw) : rs(0), p.lateFineRaw ? '--bad-text' : '') +
+      line('Unused paid leave · ' + adjustNote(p).replace('<br>', ', '), p.lateAdjust ? '+' + rs(p.lateAdjust) : rs(0), p.lateAdjust ? '--good-text' : '') +      line('Overtime · ' + hours(p.otMin) + ' h', p.otPay ? '+' + rs(p.otPay) : rs(0), p.otPay ? '--good-text' : '') +
       '<div class="total"><span>Net pay</span><b>' + rs(p.net) + '</b></div></div>'
       : '<p class="note" style="margin:0">Enter a monthly salary to see the deductions and net pay.</p>';
   }

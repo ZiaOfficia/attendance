@@ -231,7 +231,7 @@
       <div class="grid kpis" id="payKpis"></div>
       <div class="card" style="margin-top:16px">
         <div class="card-head"><div><h2>Salary sheet</h2><p id="payRuleNote"></p></div></div>
-        <div class="table-wrap"><table id="payTable"></table></div>
+        <div class="table-wrap pay-wrap"><table id="payTable"></table></div>
       </div>
     </section>
 
@@ -281,7 +281,7 @@
                   <option value="fixed">Fixed rate per hour</option>
                 </select></label>
               <label class="field" id="r-otRateWrap"><span>Overtime rate (Rs / hour)</span><input class="input" id="r-otRate" type="number" min="0" step="10"></label>
-              <label class="field"><span>Paid days off each month (leave or absent)</span><input class="input" id="r-paidLeaves" type="number" min="0" step="1"></label>
+              <label class="field"><span>Paid leaves each month (same for everyone; unused ones cancel late fines)</span><input class="input" id="r-paidLeaves" type="number" min="0" step="1"></label>
             </div>
           </div>
           <div class="card">
